@@ -1,4 +1,4 @@
-state.json
+state*.json
 __pycache__/
 debug/
 .env

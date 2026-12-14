@@ -58,14 +58,23 @@ class Blocked(Exception):
 
 
 def parse_calendar(page, today):
-    """表示中の週のカレンダーから、空き枠 'YYYY-MM-DD HH:MM' のリストを返す。"""
+    """表示中の週のカレンダーから、空き枠 'YYYY-MM-DD HH:MM' のリストを返す。
+
+    セルは3種類: 予約済 <td><span>×</span></td> / 休診 <td class="calendar-none"> /
+    空き <td rdate=.. rtime=.. class="td-calendar-empty"><span class="calendar-ok">(テキストは空)。
+    """
     data = page.evaluate(
         """() => {
         const t = document.querySelector('table.calendar-grid');
         const heads = [...t.querySelectorAll('tr.calendar-title th')].slice(1).map(e => e.firstChild.textContent.trim());
         const rows = [...t.querySelectorAll('tr.calendar-day')].map(tr => ({
             time: tr.querySelector('th').textContent.trim().replace('-', ''),
-            cells: [...tr.querySelectorAll('td')].map(td => td.classList.contains('calendar-none') ? null : td.textContent.trim())
+            cells: [...tr.querySelectorAll('td')].map(td => ({
+                none: td.classList.contains('calendar-none'),
+                text: td.textContent.trim(),
+                rdate: td.getAttribute('rdate'),
+                rtime: td.getAttribute('rtime'),
+            }))
         }));
         return {heads, rows};
     }"""
@@ -73,7 +82,11 @@ def parse_calendar(page, today):
     found = []
     for r in data["rows"]:
         for head, cell in zip(data["heads"], r["cells"]):
-            if not cell or cell in ("×", "✕", "-", "－"):
+            if cell["rdate"] and cell["rtime"]:
+                found.append(f"{cell['rdate']} {cell['rtime'][:5]}")
+                continue
+            # 想定外の表示(○などの文字)も見逃さないよう、×・休診以外は空きとみなす
+            if cell["none"] or cell["text"] in ("", "×", "✕", "-", "－"):
                 continue
             m, d = map(int, re.match(r"(\d+)/(\d+)", head).groups())
             year = today.year + (1 if m < today.month - 6 else 0)
@@ -81,7 +94,8 @@ def parse_calendar(page, today):
     return found
 
 
-def fetch_slots():
+def fetch_slots(doctor=None):
+    """初診の空き枠を返す。doctor を指定すると再診(その医師)の空き枠を返す(動作確認用)。"""
     today = dt.date.today()
     slots = set()
     with sync_playwright() as p:
@@ -95,7 +109,7 @@ def fetch_slots():
         page = browser.new_context(viewport={"width": 420, "height": 900}, is_mobile=True).new_page()
         page.set_default_timeout(30000)
         try:
-            return sorted(_scrape(page, today, slots))
+            return sorted(_scrape(page, today, slots, doctor))
         except Exception:
             _dump(page)
             raise
@@ -114,12 +128,16 @@ def _dump(page):
         print(f"[デバッグ保存失敗] {e!r}", flush=True)
 
 
-def _scrape(page, today, slots):
+def _scrape(page, today, slots, doctor=None):
     page.goto(URL)
     if "Access from overseas is prohibited" in page.content():
         raise Blocked("海外IPからのアクセスが拒否されました。日本国内のIPから実行してください")
-    page.get_by_text("初診のご予約").first.click()
-    page.get_by_text("確認しました").first.click()
+    if doctor:
+        page.get_by_text("再診のご予約").first.click()
+        page.locator("label", has_text=doctor).first.click()
+    else:
+        page.get_by_text("初診のご予約").first.click()
+        page.get_by_text("確認しました").first.click()
     page.locator("#next_button_menu").click()
     page.wait_for_selector("table.calendar-grid", state="visible")
     for i in range(WEEKS):
@@ -175,23 +193,25 @@ def _safe_notify(msg, title):
         print(f"[通知失敗] {e!r}", flush=True)
 
 
-def load_prev():
+def load_prev(path):
     try:
-        with open(STATE, encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             return set(json.load(f))
     except Exception:
         return set()
 
 
-def check():
-    slots = fetch_slots()
-    prev = load_prev()
+def check(doctor=None):
+    state = os.path.join(HERE, f"state_{doctor}.json") if doctor else STATE
+    label = f"再診({doctor})" if doctor else "初診"
+    slots = fetch_slots(doctor)
+    prev = load_prev(state)
     new = [s for s in slots if s not in prev]
     stamp = dt.datetime.now().strftime("%m/%d %H:%M")
     print(f"[{stamp}] 空き {len(slots)} 件 / 新規 {len(new)} 件", flush=True)
     if new:
-        notify("初診に空き: " + ", ".join(new[:10]) + (" ..." if len(new) > 10 else ""))
-    with open(STATE, "w", encoding="utf-8") as f:
+        notify(f"{label}に空き: " + ", ".join(new[:10]) + (" ..." if len(new) > 10 else ""))
+    with open(state, "w", encoding="utf-8") as f:
         json.dump(slots, f, ensure_ascii=False)
 
 
@@ -200,6 +220,7 @@ def main():
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--test", action="store_true")
     ap.add_argument("--duration", type=float, help="指定分数で終了(CI用)")
+    ap.add_argument("--doctor", help="動作確認用: 初診の代わりに指定医師の再診枠を監視(例: 水田医師)")
     a = ap.parse_args()
     if a.test:
         notify("テスト通知です")
@@ -209,7 +230,7 @@ def main():
     fails = 0
     while True:
         try:
-            check()
+            check(a.doctor)
             ok = True
             if fails >= FAIL_ALERT:
                 _safe_notify("監視が復旧しました", "clinic-watch recovered")
