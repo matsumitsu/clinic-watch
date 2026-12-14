@@ -33,6 +33,9 @@ jobs:
           INTERVAL: "30"
           CLINIC_URL: ${{ secrets.CLINIC_URL }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          PROXY_SERVER: ${{ secrets.PROXY_SERVER }}
+          PROXY_USERNAME: ${{ secrets.PROXY_USERNAME }}
+          PROXY_PASSWORD: ${{ secrets.PROXY_PASSWORD }}
       - name: Save state
         uses: actions/cache/save@v4
         if: always()

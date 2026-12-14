@@ -9,6 +9,8 @@
   CLINIC_URL       予約サイトのURL(必須)
   NTFY_TOPIC       ntfy.sh のトピック名(スマホアプリ ntfy で購読)
   DISCORD_WEBHOOK  Discord Webhook URL
+  PROXY_SERVER     日本国内のプロキシ(例 http://host:port)。サイトは海外IPを拒否する
+  PROXY_USERNAME / PROXY_PASSWORD  プロキシ認証(任意)
 未設定でも Windows のトースト通知とコンソール表示は行う。
 """
 import argparse
@@ -31,6 +33,10 @@ STATE = os.path.join(BASE, "state.json")
 DEBUG_DIR = os.path.join(BASE, "debug")
 
 sys.stdout.reconfigure(encoding="utf-8")
+
+
+class Blocked(Exception):
+    """海外IPなどの理由でサイトにアクセス拒否された。"""
 
 
 def parse_calendar(page, today):
@@ -61,7 +67,13 @@ def fetch_slots():
     today = dt.date.today()
     slots = set()
     with sync_playwright() as p:
-        browser = p.chromium.launch()
+        proxy = None
+        if os.environ.get("PROXY_SERVER"):
+            proxy = {"server": os.environ["PROXY_SERVER"]}
+            if os.environ.get("PROXY_USERNAME"):
+                proxy["username"] = os.environ["PROXY_USERNAME"]
+                proxy["password"] = os.environ.get("PROXY_PASSWORD", "")
+        browser = p.chromium.launch(proxy=proxy)
         page = browser.new_context(viewport={"width": 420, "height": 900}, is_mobile=True).new_page()
         page.set_default_timeout(30000)
         try:
@@ -86,6 +98,8 @@ def _dump(page):
 
 def _scrape(page, today, slots):
     page.goto(URL)
+    if "Access from overseas is prohibited" in page.content():
+        raise Blocked("海外IPからのアクセスが拒否されました。日本国内のIPから実行してください")
     page.get_by_text("初診のご予約").first.click()
     page.get_by_text("確認しました").first.click()
     page.locator("#next_button_menu").click()
@@ -166,14 +180,21 @@ def main():
         notify("テスト通知です")
         return
     end = time.time() + a.duration * 60 if a.duration else None
+    ok = False
     while True:
         try:
             check()
+            ok = True
+        except Blocked as e:
+            print(f"[エラー] {e}", flush=True)
+            break
         except Exception as e:
             print(f"[エラー] {e!r}", flush=True)
         if a.once or (end and time.time() + INTERVAL > end):
             break
         time.sleep(INTERVAL)
+    if not ok:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
