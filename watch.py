@@ -5,13 +5,14 @@
   python watch.py --once     # 1回だけ確認
   python watch.py --test     # 通知テスト
 
-通知先(任意、環境変数):
+設定(環境変数、または同じフォルダの .env に KEY=VALUE で記述):
   CLINIC_URL       予約サイトのURL(必須)
   NTFY_TOPIC       ntfy.sh のトピック名(スマホアプリ ntfy で購読)
   DISCORD_WEBHOOK  Discord Webhook URL
   PROXY_SERVER     日本国内のプロキシ(例 http://host:port)。サイトは海外IPを拒否する
   PROXY_USERNAME / PROXY_PASSWORD  プロキシ認証(任意)
-未設定でも Windows のトースト通知とコンソール表示は行う。
+  INTERVAL         確認間隔(秒、既定 30)
+通知先が未設定でも Windows のトースト通知とコンソール表示は行う。
 """
 import argparse
 import datetime as dt
@@ -25,11 +26,27 @@ import urllib.request
 
 from playwright.sync_api import sync_playwright
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def load_env_file(path):
+    if not os.path.exists(path):
+        return
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip().strip('"'))
+
+
+load_env_file(os.path.join(HERE, ".env"))
+
 URL = os.environ["CLINIC_URL"]
 WEEKS = 3  # 予約は2週間先まで。余裕を持って3週分見る
-INTERVAL = int(os.environ.get("INTERVAL", "300"))
+INTERVAL = int(os.environ.get("INTERVAL", "30"))
 FAIL_ALERT = 5  # この回数連続で失敗したらエラー通知する
-BASE = os.path.dirname(os.path.abspath(__file__))
+BASE = HERE
 STATE = os.path.join(BASE, "state.json")
 DEBUG_DIR = os.path.join(BASE, "debug")
 
