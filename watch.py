@@ -9,6 +9,8 @@
   CLINIC_URL       予約サイトのURL(必須)
   NTFY_TOPIC       ntfy.sh のトピック名(スマホアプリ ntfy で購読)
   DISCORD_WEBHOOK  Discord Webhook URL
+  PROXY_SERVER     日本国内のプロキシ(例 http://host:port)。サイトは海外IPを拒否する
+  PROXY_USERNAME / PROXY_PASSWORD  プロキシ認証(任意)
 未設定でも Windows のトースト通知とコンソール表示は行う。
 """
 import argparse
@@ -26,9 +28,16 @@ from playwright.sync_api import sync_playwright
 URL = os.environ["CLINIC_URL"]
 WEEKS = 3  # 予約は2週間先まで。余裕を持って3週分見る
 INTERVAL = int(os.environ.get("INTERVAL", "300"))
-STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.json")
+FAIL_ALERT = 5  # この回数連続で失敗したらエラー通知する
+BASE = os.path.dirname(os.path.abspath(__file__))
+STATE = os.path.join(BASE, "state.json")
+DEBUG_DIR = os.path.join(BASE, "debug")
 
 sys.stdout.reconfigure(encoding="utf-8")
+
+
+class Blocked(Exception):
+    """海外IPなどの理由でサイトにアクセス拒否された。"""
 
 
 def parse_calendar(page, today):
@@ -59,36 +68,64 @@ def fetch_slots():
     today = dt.date.today()
     slots = set()
     with sync_playwright() as p:
-        browser = p.chromium.launch()
+        proxy = None
+        if os.environ.get("PROXY_SERVER"):
+            proxy = {"server": os.environ["PROXY_SERVER"]}
+            if os.environ.get("PROXY_USERNAME"):
+                proxy["username"] = os.environ["PROXY_USERNAME"]
+                proxy["password"] = os.environ.get("PROXY_PASSWORD", "")
+        browser = p.chromium.launch(proxy=proxy)
         page = browser.new_context(viewport={"width": 420, "height": 900}, is_mobile=True).new_page()
         page.set_default_timeout(30000)
-        page.goto(URL)
-        page.get_by_text("初診のご予約").first.click()
-        page.get_by_text("確認しました").first.click()
-        page.locator("#next_button_menu").click()
-        page.wait_for_selector("table.calendar-grid", state="visible")
-        for i in range(WEEKS):
-            slots.update(parse_calendar(page, today))
-            nxt = page.locator(".calendar-next-week")
-            if i == WEEKS - 1 or not nxt.is_visible():
-                break
-            first = page.locator("tr.calendar-title th").nth(1).inner_text()
-            nxt.click()
-            page.wait_for_function(
-                "old => document.querySelectorAll('tr.calendar-title th')[1].innerText !== old", arg=first
-            )
-        browser.close()
-    return sorted(slots)
+        try:
+            return sorted(_scrape(page, today, slots))
+        except Exception:
+            _dump(page)
+            raise
+        finally:
+            browser.close()
 
 
-def notify(msg):
+def _dump(page):
+    try:
+        os.makedirs(DEBUG_DIR, exist_ok=True)
+        page.screenshot(path=os.path.join(DEBUG_DIR, "page.png"), full_page=True)
+        with open(os.path.join(DEBUG_DIR, "page.html"), "w", encoding="utf-8") as f:
+            f.write(page.content())
+        print(f"[デバッグ] url={page.url} title={page.title()!r}", flush=True)
+    except Exception as e:
+        print(f"[デバッグ保存失敗] {e!r}", flush=True)
+
+
+def _scrape(page, today, slots):
+    page.goto(URL)
+    if "Access from overseas is prohibited" in page.content():
+        raise Blocked("海外IPからのアクセスが拒否されました。日本国内のIPから実行してください")
+    page.get_by_text("初診のご予約").first.click()
+    page.get_by_text("確認しました").first.click()
+    page.locator("#next_button_menu").click()
+    page.wait_for_selector("table.calendar-grid", state="visible")
+    for i in range(WEEKS):
+        slots.update(parse_calendar(page, today))
+        nxt = page.locator(".calendar-next-week")
+        if i == WEEKS - 1 or not nxt.is_visible():
+            break
+        first = page.locator("tr.calendar-title th").nth(1).inner_text()
+        nxt.click()
+        page.wait_for_function(
+            "old => document.querySelectorAll('tr.calendar-title th')[1].innerText !== old", arg=first
+        )
+    return slots
+
+
+def notify(msg, title="Slot available"):
     print(f"[通知] {msg}", flush=True)
     topic = os.environ.get("NTFY_TOPIC")
     if topic:
         req = urllib.request.Request(
             f"https://ntfy.sh/{topic}",
             data=msg.encode("utf-8"),
-            headers={"Title": "Slot available", "Click": URL, "Priority": "high"},
+            headers={"Title": title, "Click": URL, "Priority": "high"},
         )
         urllib.request.urlopen(req, timeout=15)
     hook = os.environ.get("DISCORD_WEBHOOK")
@@ -112,6 +149,13 @@ def notify(msg):
         subprocess.run(["powershell", "-NoProfile", "-Command", ps], timeout=20, capture_output=True)
     except Exception:
         pass
+
+
+def _safe_notify(msg, title):
+    try:
+        notify(msg, title)
+    except Exception as e:
+        print(f"[通知失敗] {e!r}", flush=True)
 
 
 def load_prev():
@@ -144,14 +188,27 @@ def main():
         notify("テスト通知です")
         return
     end = time.time() + a.duration * 60 if a.duration else None
+    ok = False
+    fails = 0
     while True:
         try:
             check()
+            ok = True
+            if fails >= FAIL_ALERT:
+                _safe_notify("監視が復旧しました", "clinic-watch recovered")
+            fails = 0
         except Exception as e:
-            print(f"[エラー] {e!r}", flush=True)
+            fails += 1
+            print(f"[エラー] {e if isinstance(e, Blocked) else repr(e)}", flush=True)
+            if fails == FAIL_ALERT:
+                _safe_notify(f"監視エラーが{fails}回続いています: {str(e)[:150]}", "clinic-watch error")
+            if isinstance(e, Blocked) and (a.once or end):
+                break
         if a.once or (end and time.time() + INTERVAL > end):
             break
         time.sleep(INTERVAL)
+    if not ok:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -1,2 +1,5 @@
 state.json
 __pycache__/
+debug/
+.env
+.venv/

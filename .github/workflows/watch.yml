@@ -1,8 +1,12 @@
 name: clinic-watch
+# サイトが海外IPを拒否するため定期実行は停止。監視は Oracle Cloud 等の国内サーバーで行う(deploy/README.md)。
+# 国内プロキシ(PROXY_SERVER)を設定した場合のみ手動実行で使える。
 on:
-  schedule:
-    - cron: "*/15 * * * *"
   workflow_dispatch:
+    inputs:
+      duration:
+        description: "監視する分数"
+        default: "14"
 
 concurrency:
   group: clinic-watch
@@ -24,11 +28,14 @@ jobs:
           path: state.json
           key: state-${{ github.run_id }}
           restore-keys: state-
-      - run: python watch.py --duration 14
+      - run: python watch.py --duration ${{ inputs.duration || 14 }}
         env:
           INTERVAL: "30"
           CLINIC_URL: ${{ secrets.CLINIC_URL }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          PROXY_SERVER: ${{ secrets.PROXY_SERVER }}
+          PROXY_USERNAME: ${{ secrets.PROXY_USERNAME }}
+          PROXY_PASSWORD: ${{ secrets.PROXY_PASSWORD }}
       - name: Save state
         uses: actions/cache/save@v4
         if: always()
@@ -36,3 +43,11 @@ jobs:
           path: state.json
           key: state-${{ github.run_id }}
 
+      - name: Upload debug
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: debug
+          path: debug/
+          if-no-files-found: ignore
+          retention-days: 1
