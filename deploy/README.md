@@ -2,6 +2,18 @@
 
 予約サイトは海外IPからのアクセスを拒否するため、日本リージョンのサーバーで `watch.py` を常時動かします。
 
+## かんたんな方法(推奨)
+
+アカウント作成後、Oracle Cloud の管理画面右上の「>_」アイコンから **Cloud Shell** を開き、次を貼り付けて実行します。
+
+```sh
+bash <(curl -fsSL https://raw.githubusercontent.com/matsumitsu/clinic-watch/main/deploy/oci-create.sh)
+```
+
+予約サイトのURLと ntfy のトピック名を聞かれるので入力すると、ネットワーク・VM の作成から監視開始までを自動で行います。
+5〜10分後にスマホへ「テスト通知です」が届けば完了です。
+以下は手動で行う場合の手順です。
+
 ## 1. アカウント作成
 
 1. https://signup.cloud.oracle.com/ で登録する(本人確認でクレジットカードが必要。無料枠内なら請求なし)。
