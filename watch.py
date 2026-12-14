@@ -28,6 +28,7 @@ from playwright.sync_api import sync_playwright
 URL = os.environ["CLINIC_URL"]
 WEEKS = 3  # 予約は2週間先まで。余裕を持って3週分見る
 INTERVAL = int(os.environ.get("INTERVAL", "300"))
+FAIL_ALERT = 5  # この回数連続で失敗したらエラー通知する
 BASE = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(BASE, "state.json")
 DEBUG_DIR = os.path.join(BASE, "debug")
@@ -117,14 +118,14 @@ def _scrape(page, today, slots):
     return slots
 
 
-def notify(msg):
+def notify(msg, title="Slot available"):
     print(f"[通知] {msg}", flush=True)
     topic = os.environ.get("NTFY_TOPIC")
     if topic:
         req = urllib.request.Request(
             f"https://ntfy.sh/{topic}",
             data=msg.encode("utf-8"),
-            headers={"Title": "Slot available", "Click": URL, "Priority": "high"},
+            headers={"Title": title, "Click": URL, "Priority": "high"},
         )
         urllib.request.urlopen(req, timeout=15)
     hook = os.environ.get("DISCORD_WEBHOOK")
@@ -148,6 +149,13 @@ def notify(msg):
         subprocess.run(["powershell", "-NoProfile", "-Command", ps], timeout=20, capture_output=True)
     except Exception:
         pass
+
+
+def _safe_notify(msg, title):
+    try:
+        notify(msg, title)
+    except Exception as e:
+        print(f"[通知失敗] {e!r}", flush=True)
 
 
 def load_prev():
@@ -181,15 +189,21 @@ def main():
         return
     end = time.time() + a.duration * 60 if a.duration else None
     ok = False
+    fails = 0
     while True:
         try:
             check()
             ok = True
-        except Blocked as e:
-            print(f"[エラー] {e}", flush=True)
-            break
+            if fails >= FAIL_ALERT:
+                _safe_notify("監視が復旧しました", "clinic-watch recovered")
+            fails = 0
         except Exception as e:
-            print(f"[エラー] {e!r}", flush=True)
+            fails += 1
+            print(f"[エラー] {e if isinstance(e, Blocked) else repr(e)}", flush=True)
+            if fails == FAIL_ALERT:
+                _safe_notify(f"監視エラーが{fails}回続いています: {str(e)[:150]}", "clinic-watch error")
+            if isinstance(e, Blocked) and (a.once or end):
+                break
         if a.once or (end and time.time() + INTERVAL > end):
             break
         time.sleep(INTERVAL)

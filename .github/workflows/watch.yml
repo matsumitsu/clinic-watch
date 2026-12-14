@@ -1,7 +1,7 @@
 name: clinic-watch
+# サイトが海外IPを拒否するため定期実行は停止。監視は Oracle Cloud 等の国内サーバーで行う(deploy/README.md)。
+# 国内プロキシ(PROXY_SERVER)を設定した場合のみ手動実行で使える。
 on:
-  schedule:
-    - cron: "*/15 * * * *"
   workflow_dispatch:
     inputs:
       duration:
