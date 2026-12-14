@@ -75,7 +75,10 @@ launch() { # shape, shape-config
   local img
   img=$(o compute image list -c "$T" --operating-system "Canonical Ubuntu" --operating-system-version "24.04" \
     --shape "$1" --sort-by TIMECREATED --sort-order DESC --query 'data[0].id' --raw-output)
-  [ -n "$img" ] && [ "$img" != "null" ] || return 1
+  if [ -z "$img" ] || [ "$img" = "null" ]; then
+    echo "$1 用の Ubuntu 24.04 イメージが見つかりません" >&2
+    return 1
+  fi
   local args=(compute instance launch -c "$T" --availability-domain "$AD" --shape "$1"
     --image-id "$img" --subnet-id "$SUBNET" --assign-public-ip true --display-name "$NAME"
     --ssh-authorized-keys-file ~/.ssh/id_rsa.pub --user-data-file "$UD"
@@ -84,16 +87,25 @@ launch() { # shape, shape-config
   o "${args[@]}"
 }
 
+ERR=$(mktemp)
+reason() { # OCI のエラーから要点だけ表示
+  local m
+  m=$(grep -E '"(code|message)"' "$ERR" | sed 's/^ *//' | tr '\n' ' ' || true)
+  [ -n "$m" ] || m=$(grep -v 'Waiting until\|Action completed' "$ERR" | tail -3 | tr '\n' ' ' || true)
+  echo "  理由: $m"
+}
 ID=""
 for AD in $(o iam availability-domain list -c "$T" --query 'data[].name' --raw-output | tr -d '[]",'); do
   echo "VM を作成中 (Ampere A1, $AD)..."
-  ID=$(launch VM.Standard.A1.Flex '{"ocpus":1,"memoryInGBs":6}' 2>/dev/null) && break
-  echo "  A1 は空きがありません。AMD Micro で再試行..."
-  ID=$(launch VM.Standard.E2.1.Micro "" 2>/dev/null) && break
+  ID=$(launch VM.Standard.A1.Flex '{"ocpus":1,"memoryInGBs":6}' 2>"$ERR") && break
+  echo "  A1 を作成できませんでした。"; reason
+  echo "VM を作成中 (AMD Micro, $AD)..."
+  ID=$(launch VM.Standard.E2.1.Micro "" 2>"$ERR") && break
+  echo "  Micro を作成できませんでした。"; reason
   ID=""
 done
-rm -f "$UD"
-[ -n "$ID" ] || die "VM を作成できませんでした(混雑の可能性)。時間をおいて再実行してください"
+rm -f "$UD" "$ERR"
+[ -n "$ID" ] || die "VM を作成できませんでした。上の「理由」を確認してください"
 
 IP=$(o compute instance list-vnics --instance-id "$ID" --query 'data[0]."public-ip"' --raw-output)
 cat <<EOF
