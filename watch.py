@@ -1,0 +1,158 @@
+"""クリニック初診予約の空き監視。空きが新しく出たら通知する。
+
+使い方:
+  python watch.py            # 常時監視(INTERVAL秒ごと)
+  python watch.py --once     # 1回だけ確認
+  python watch.py --test     # 通知テスト
+
+通知先(任意、環境変数):
+  CLINIC_URL       予約サイトのURL(必須)
+  NTFY_TOPIC       ntfy.sh のトピック名(スマホアプリ ntfy で購読)
+  DISCORD_WEBHOOK  Discord Webhook URL
+未設定でも Windows のトースト通知とコンソール表示は行う。
+"""
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+
+from playwright.sync_api import sync_playwright
+
+URL = os.environ["CLINIC_URL"]
+WEEKS = 3  # 予約は2週間先まで。余裕を持って3週分見る
+INTERVAL = int(os.environ.get("INTERVAL", "300"))
+STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.json")
+
+sys.stdout.reconfigure(encoding="utf-8")
+
+
+def parse_calendar(page, today):
+    """表示中の週のカレンダーから、空き枠 'YYYY-MM-DD HH:MM' のリストを返す。"""
+    data = page.evaluate(
+        """() => {
+        const t = document.querySelector('table.calendar-grid');
+        const heads = [...t.querySelectorAll('tr.calendar-title th')].slice(1).map(e => e.firstChild.textContent.trim());
+        const rows = [...t.querySelectorAll('tr.calendar-day')].map(tr => ({
+            time: tr.querySelector('th').textContent.trim().replace('-', ''),
+            cells: [...tr.querySelectorAll('td')].map(td => td.classList.contains('calendar-none') ? null : td.textContent.trim())
+        }));
+        return {heads, rows};
+    }"""
+    )
+    found = []
+    for r in data["rows"]:
+        for head, cell in zip(data["heads"], r["cells"]):
+            if not cell or cell in ("×", "✕", "-", "－"):
+                continue
+            m, d = map(int, re.match(r"(\d+)/(\d+)", head).groups())
+            year = today.year + (1 if m < today.month - 6 else 0)
+            found.append(f"{year}-{m:02d}-{d:02d} {r['time']}")
+    return found
+
+
+def fetch_slots():
+    today = dt.date.today()
+    slots = set()
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_context(viewport={"width": 420, "height": 900}, is_mobile=True).new_page()
+        page.set_default_timeout(30000)
+        page.goto(URL)
+        page.get_by_text("初診のご予約").first.click()
+        page.get_by_text("確認しました").first.click()
+        page.locator("#next_button_menu").click()
+        page.wait_for_selector("table.calendar-grid", state="visible")
+        for i in range(WEEKS):
+            slots.update(parse_calendar(page, today))
+            nxt = page.locator(".calendar-next-week")
+            if i == WEEKS - 1 or not nxt.is_visible():
+                break
+            first = page.locator("tr.calendar-title th").nth(1).inner_text()
+            nxt.click()
+            page.wait_for_function(
+                "old => document.querySelectorAll('tr.calendar-title th')[1].innerText !== old", arg=first
+            )
+        browser.close()
+    return sorted(slots)
+
+
+def notify(msg):
+    print(f"[通知] {msg}", flush=True)
+    topic = os.environ.get("NTFY_TOPIC")
+    if topic:
+        req = urllib.request.Request(
+            f"https://ntfy.sh/{topic}",
+            data=msg.encode("utf-8"),
+            headers={"Title": "Slot available", "Click": URL, "Priority": "high"},
+        )
+        urllib.request.urlopen(req, timeout=15)
+    hook = os.environ.get("DISCORD_WEBHOOK")
+    if hook:
+        req = urllib.request.Request(
+            hook,
+            data=json.dumps({"content": f"{msg}\n{URL}"}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "User-Agent": "clinic-watch"},
+        )
+        urllib.request.urlopen(req, timeout=15)
+    ps = (
+        "[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime];"
+        "$x=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent('ToastText02');"
+        "$t=$x.GetElementsByTagName('text');"
+        "$t[0].AppendChild($x.CreateTextNode('予約に空きが出ました')) | Out-Null;"
+        f"$t[1].AppendChild($x.CreateTextNode('{msg[:200]}')) | Out-Null;"
+        "$n=[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('clinic-watch');"
+        "$n.Show([Windows.UI.Notifications.ToastNotification]::new($x))"
+    )
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps], timeout=20, capture_output=True)
+    except Exception:
+        pass
+
+
+def load_prev():
+    try:
+        with open(STATE, encoding="utf-8") as f:
+            return set(json.load(f))
+    except Exception:
+        return set()
+
+
+def check():
+    slots = fetch_slots()
+    prev = load_prev()
+    new = [s for s in slots if s not in prev]
+    stamp = dt.datetime.now().strftime("%m/%d %H:%M")
+    print(f"[{stamp}] 空き {len(slots)} 件 / 新規 {len(new)} 件", flush=True)
+    if new:
+        notify("初診に空き: " + ", ".join(new[:10]) + (" ..." if len(new) > 10 else ""))
+    with open(STATE, "w", encoding="utf-8") as f:
+        json.dump(slots, f, ensure_ascii=False)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--once", action="store_true")
+    ap.add_argument("--test", action="store_true")
+    ap.add_argument("--duration", type=float, help="指定分数で終了(CI用)")
+    a = ap.parse_args()
+    if a.test:
+        notify("テスト通知です")
+        return
+    end = time.time() + a.duration * 60 if a.duration else None
+    while True:
+        try:
+            check()
+        except Exception as e:
+            print(f"[エラー] {e!r}", flush=True)
+        if a.once or (end and time.time() + INTERVAL > end):
+            break
+        time.sleep(INTERVAL)
+
+
+if __name__ == "__main__":
+    main()
