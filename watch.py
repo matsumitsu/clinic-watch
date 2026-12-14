@@ -11,7 +11,7 @@
   DISCORD_WEBHOOK  Discord Webhook URL
   PROXY_SERVER     日本国内のプロキシ(例 http://host:port)。サイトは海外IPを拒否する
   PROXY_USERNAME / PROXY_PASSWORD  プロキシ認証(任意)
-  INTERVAL         確認間隔(秒、既定 30)
+  INTERVAL         確認間隔(秒、既定 60)
 通知先が未設定でも Windows のトースト通知とコンソール表示は行う。
 """
 import argparse
@@ -44,7 +44,7 @@ load_env_file(os.path.join(HERE, ".env"))
 
 URL = os.environ["CLINIC_URL"]
 WEEKS = 3  # 予約は2週間先まで。余裕を持って3週分見る
-INTERVAL = int(os.environ.get("INTERVAL", "30"))
+INTERVAL = int(os.environ.get("INTERVAL", "60"))
 FAIL_ALERT = 5  # この回数連続で失敗したらエラー通知する
 BASE = HERE
 STATE = os.path.join(BASE, "state.json")
