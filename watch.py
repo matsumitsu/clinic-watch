@@ -215,6 +215,22 @@ def check(doctor=None):
         json.dump(slots, f, ensure_ascii=False)
 
 
+def keep_awake_windows():
+    """Windows で長時間監視を止めないための設定(このプロセスの実行中のみ有効)。"""
+    if os.name != "nt":
+        return
+    import ctypes
+
+    k = ctypes.windll.kernel32
+    # コンソールをクリックすると選択モードになり print が止まる(=監視が止まる)ため、簡易編集モードを無効化
+    h = k.GetStdHandle(-10)
+    mode = ctypes.c_uint32()
+    if k.GetConsoleMode(h, ctypes.byref(mode)):
+        k.SetConsoleMode(h, (mode.value & ~0x0040) | 0x0080)
+    # 実行中は操作がなくてもスリープしないようにする(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+    k.SetThreadExecutionState(0x80000000 | 0x00000001)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true")
@@ -225,6 +241,8 @@ def main():
     if a.test:
         notify("テスト通知です")
         return
+    if not a.once:
+        keep_awake_windows()
     end = time.time() + a.duration * 60 if a.duration else None
     ok = False
     fails = 0
