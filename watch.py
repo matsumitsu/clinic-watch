@@ -26,7 +26,9 @@ from playwright.sync_api import sync_playwright
 URL = os.environ["CLINIC_URL"]
 WEEKS = 3  # 予約は2週間先まで。余裕を持って3週分見る
 INTERVAL = int(os.environ.get("INTERVAL", "300"))
-STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.json")
+BASE = os.path.dirname(os.path.abspath(__file__))
+STATE = os.path.join(BASE, "state.json")
+DEBUG_DIR = os.path.join(BASE, "debug")
 
 sys.stdout.reconfigure(encoding="utf-8")
 
@@ -62,23 +64,43 @@ def fetch_slots():
         browser = p.chromium.launch()
         page = browser.new_context(viewport={"width": 420, "height": 900}, is_mobile=True).new_page()
         page.set_default_timeout(30000)
-        page.goto(URL)
-        page.get_by_text("初診のご予約").first.click()
-        page.get_by_text("確認しました").first.click()
-        page.locator("#next_button_menu").click()
-        page.wait_for_selector("table.calendar-grid", state="visible")
-        for i in range(WEEKS):
-            slots.update(parse_calendar(page, today))
-            nxt = page.locator(".calendar-next-week")
-            if i == WEEKS - 1 or not nxt.is_visible():
-                break
-            first = page.locator("tr.calendar-title th").nth(1).inner_text()
-            nxt.click()
-            page.wait_for_function(
-                "old => document.querySelectorAll('tr.calendar-title th')[1].innerText !== old", arg=first
-            )
-        browser.close()
-    return sorted(slots)
+        try:
+            return sorted(_scrape(page, today, slots))
+        except Exception:
+            _dump(page)
+            raise
+        finally:
+            browser.close()
+
+
+def _dump(page):
+    try:
+        os.makedirs(DEBUG_DIR, exist_ok=True)
+        page.screenshot(path=os.path.join(DEBUG_DIR, "page.png"), full_page=True)
+        with open(os.path.join(DEBUG_DIR, "page.html"), "w", encoding="utf-8") as f:
+            f.write(page.content())
+        print(f"[デバッグ] url={page.url} title={page.title()!r}", flush=True)
+    except Exception as e:
+        print(f"[デバッグ保存失敗] {e!r}", flush=True)
+
+
+def _scrape(page, today, slots):
+    page.goto(URL)
+    page.get_by_text("初診のご予約").first.click()
+    page.get_by_text("確認しました").first.click()
+    page.locator("#next_button_menu").click()
+    page.wait_for_selector("table.calendar-grid", state="visible")
+    for i in range(WEEKS):
+        slots.update(parse_calendar(page, today))
+        nxt = page.locator(".calendar-next-week")
+        if i == WEEKS - 1 or not nxt.is_visible():
+            break
+        first = page.locator("tr.calendar-title th").nth(1).inner_text()
+        nxt.click()
+        page.wait_for_function(
+            "old => document.querySelectorAll('tr.calendar-title th')[1].innerText !== old", arg=first
+        )
+    return slots
 
 
 def notify(msg):

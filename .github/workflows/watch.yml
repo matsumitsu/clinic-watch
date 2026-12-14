@@ -3,6 +3,10 @@ on:
   schedule:
     - cron: "*/15 * * * *"
   workflow_dispatch:
+    inputs:
+      duration:
+        description: "監視する分数"
+        default: "14"
 
 concurrency:
   group: clinic-watch
@@ -24,7 +28,7 @@ jobs:
           path: state.json
           key: state-${{ github.run_id }}
           restore-keys: state-
-      - run: python watch.py --duration 14
+      - run: python watch.py --duration ${{ inputs.duration || 14 }}
         env:
           INTERVAL: "30"
           CLINIC_URL: ${{ secrets.CLINIC_URL }}
@@ -36,3 +40,11 @@ jobs:
           path: state.json
           key: state-${{ github.run_id }}
 
+      - name: Upload debug
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: debug
+          path: debug/
+          if-no-files-found: ignore
+          retention-days: 1
